@@ -1,0 +1,6 @@
+[package]
+name = "windows-link"
+version = "0.2.1"
+edition = "2021"
+description = "Local stand-in for windows-link: uses the import libraries that ship with Rust's GNU toolchain, so no extra build tools are needed"
+license = "MIT OR Apache-2.0"

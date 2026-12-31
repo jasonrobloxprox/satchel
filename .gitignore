@@ -1,0 +1,6 @@
+target/
+# Downloads live on the Releases page.
+*.exe
+*.zip
+# The earlier window, kept only on the developer's PC.
+win32-version/

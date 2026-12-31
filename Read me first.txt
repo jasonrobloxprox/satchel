@@ -1,0 +1,35 @@
+SATCHEL
+Find, install, update and remove apps from one small window.
+
+You need Windows 11, or Windows 10 version 1809 or newer, 64-bit.
+To check: Settings > System > About.
+
+GET STARTED
+1. Put Satchel.exe somewhere you'll find it, such as the Desktop.
+   There is nothing to install.
+2. Double-click it. Windows may say "Windows protected your PC", because
+   Satchel is home-made and not signed by a company. If it came straight
+   from someone you trust, choose More info, then Run anyway.
+3. If you see a Get WinGet button, choose it, install "App Installer"
+   from the Microsoft Store, then choose Check again in Satchel.
+
+USING IT
+Updates      Tick apps and choose Update selected, or choose Update all.
+Installed    Pick an app, then choose Uninstall.
+Find apps    Type a name, press Enter, pick an app, choose Install.
+Activity     Shows what ran. If something failed, it says why.
+
+Windows may ask "Do you want to allow this app to make changes?".
+That is normal when an app installs. Choose Yes if you started it.
+
+If an app seems stuck, look for its installer behind Satchel, or choose
+Cancel. Closing Satchel stops it completely.
+
+KEYS
+Ctrl+1 to Ctrl+4 switch screens, Ctrl+F search, Space tick, Enter details,
+Delete uninstall, F5 check again.
+
+TO REMOVE SATCHEL
+Delete Satchel.exe. Its small saved files are in %LOCALAPPDATA%\Satchel.
+
+Icons by Lucide (lucide.dev), used under the ISC licence.
