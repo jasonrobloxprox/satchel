@@ -37,5 +37,8 @@ Window:
 - `SATCHEL_EXE=<path> cargo test --test elevated -- --ignored`: Chocolatey helper, asks for a package that doesn't exist
 - `examples/fake_winget.rs`: stand-in for `winget.exe` to try long lists, failures and hangs safely
 
+## Licence
+MIT, see `LICENSE`. The icons are under their own ISC licence.
+
 ## Credits
 Icons by Lucide (`assets/fonts/Lucide-LICENSE.txt`). Built on egui, winit and AccessKit.
