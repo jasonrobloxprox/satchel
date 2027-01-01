@@ -33,7 +33,7 @@ impl From<accesskit_winit::Event> for Wake { fn from(e: accesskit_winit::Event) 
 pub enum Look { System, Light, Dark }
 impl Look {
     pub fn load() -> Look {
-        match data_file("theme.txt").and_then(|f| std::fs::read_to_string(f).ok()).as_deref() { Some("light") => Look::Light, Some("dark") => Look::Dark, _ => Look::System }
+        match data_file("theme.txt").and_then(|f| std::fs::read_to_string(f).ok()).as_deref() { Some("light") => Look::Light, Some("system") => Look::System, _ => Look::Dark }
     }
     pub fn save(self) {
         if let Some(f) = data_file("theme.txt") { let _ = std::fs::write(f, match self { Look::System => "system", Look::Light => "light", Look::Dark => "dark" }); }

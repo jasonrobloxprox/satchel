@@ -23,6 +23,7 @@ fn main() {
             println!("名称{}ID{}版本", " ".repeat(20), " ".repeat(22));
             println!("{}", "-".repeat(56));
             for n in ["Ok", "Hash", "Denied", "Hang"] { println!("测试 {n:<19}Test.{n:<19}1.0") }
+            for i in 0..40 { println!("测试 Many{i:<15}Test.Many{i:<15}1.0") }
         }
         "show" => println!("已找到 测试 [{id}]\n描述: 一个小应用"),
         _ => {

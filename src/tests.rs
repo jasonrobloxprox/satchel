@@ -90,8 +90,26 @@ impl Shown {
             started: Some(std::time::Instant::now()), quiet: false, cancel: Default::default() });
         self.app.eng.m.build_view();
     }
+    /// Where the first scroll handle right of `from` is, found by its colour as a person would.
+    fn handle(&self, from: f32) -> Option<Rect> {
+        let c = theme::pal::thumb();
+        let want = 0xFF00_0000 | (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
+        let is = |x: usize, y: usize| self.raster.px[y * self.raster.w + x] == want;
+        for x in from as usize..self.raster.w - 5 {
+            for y in 0..self.raster.h - 20 {
+                if (0..20).all(|d| is(x, y + d)) && is(x + 5, y + 10) {
+                    let end = (y..self.raster.h).find(|&q| !is(x, q)).unwrap_or(self.raster.h);
+                    let wide = (x..self.raster.w).take_while(|&q| is(q, y + 10)).count();
+                    return Some(Rect::from_min_size(pos2(x as f32, y as f32), vec2(wide as f32, (end - y) as f32)));
+                }
+            }
+        }
+        None
+    }
     fn save(&mut self, name: &str) {
         self.settle();
+        let green = self.raster.px.iter().filter(|&&p| { let [b, g, r, _] = p.to_le_bytes(); g > r.saturating_add(8) && g > b.saturating_add(8) }).count();
+        assert_eq!(green, 0, "green left in {name}");
         let Some(dir) = std::env::var_os("SHOTS") else { return };
         let (w, h) = (self.raster.w as u32, self.raster.h as u32);
         let mut b = b"BM".to_vec();
@@ -248,5 +266,98 @@ fn rows_and_ticks_answer_every_click() {
         let n = s.app.eng.m.ticked();
         s.at(pos2(list.left() + 15.0, y));
         assert_ne!(s.app.eng.m.ticked(), n, "tick {i}");
+    }
+}
+
+/// The bar can be seen, dragged, wheeled and swiped, and the last row can be reached.
+#[test]
+fn lists_scroll_to_the_end_small_dark() { scrolls(600.0, 400.0, true) }
+#[test]
+fn lists_scroll_to_the_end_small_light() { scrolls(600.0, 400.0, false) }
+#[test]
+fn lists_scroll_to_the_end_large_dark() { scrolls(1800.0, 1000.0, true) }
+#[test]
+fn lists_scroll_to_the_end_large_light() { scrolls(1800.0, 1000.0, false) }
+
+fn scrolls(w: f32, h: f32, dark: bool) {
+    for tab in [UPDATES, INSTALLED, FIND, ACTIVITY] {
+        for how in ["drag", "wheel", "trackpad"] {
+            let at = format!("{w}x{h} dark {dark} tab {tab} {how}");
+            let mut s = Shown::new(w, h, dark);
+            let many: Vec<Pkg> = (0..60).map(|i| pkg(&format!("Many {i:02}"), &format!("Many.App{i:02}"), "1.0", "2.0", "winget")).collect();
+            s.app.eng.m.installed = many.clone();
+            s.app.eng.m.found = many.clone();
+            s.app.eng.m.searched = "many".into();
+            for p in many { s.op(Verb::Install, p, State::Done, "", "ok") }
+            s.key([Key::Num1, Key::Num2, Key::Num3, Key::Num4][tab], Modifiers::CTRL);
+            s.app.eng.m.build_view();
+            s.app.eng.select(None);
+            s.settle();
+            let bar = s.handle(w / 2.0).unwrap_or_else(|| panic!("no bar: {at}"));
+            assert!(bar.width() >= 8.0, "{bar:?} {at}");
+            let row = pos2(bar.left() - 200.0, h - 44.0 - 12.0); // just above the sheet's bottom edge
+            if how == "drag" {
+                let (from, to) = (bar.center(), pos2(bar.center().x, h + 50.0));
+                let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                s.frame(vec![Event::PointerMoved(from)]);
+                s.frame(vec![button(from, true)]);
+                for i in 1..=4 { s.frame(vec![Event::PointerMoved(from.lerp(to, i as f32 / 4.0))]) }
+                s.frame(vec![button(to, false)]);
+            } else {
+                s.frame(vec![Event::PointerMoved(row)]);
+                let (unit, step, source) = if how == "wheel" { (MouseWheelUnit::Line, -3.0, MouseWheelSource::Unknown) } else { (MouseWheelUnit::Point, -60.0, MouseWheelSource::Trackpad) };
+                for _ in 0..60 { s.frame(vec![Event::MouseWheel { unit, delta: vec2(0.0, step), phase: TouchPhase::Move, source, modifiers: Modifiers::NONE }]) }
+            }
+            for _ in 0..10 { s.frame(vec![]) }
+            s.at(row);
+            assert_eq!(s.app.eng.m.selected_row(), Some(s.app.eng.m.view.len() - 1), "{at}");
+        }
+    }
+}
+
+/// With details open in the smallest window, the list and the text both end inside what can be seen.
+#[test]
+fn short_views_are_not_cut_off() {
+    let mut s = Shown::new(600.0, 400.0, true);
+    s.op(Verb::Update, samples()[0].clone(), State::Failed, "It didn't finish.", &"A line of the log\n".repeat(80));
+    for _ in 0..9 { s.op(Verb::Install, samples()[1].clone(), State::Done, "", "ok") }
+    s.key(Key::Num4, Modifiers::CTRL);
+    s.press(Key::End);
+    for _ in 0..10 { s.frame(vec![]) }
+    s.save("14short_list");
+    let whole = |s: &Shown, from: f32| {
+        let bar = s.handle(from).unwrap();
+        let px = |x: f32, y: f32| s.raster.px[y as usize * s.raster.w + x as usize];
+        // A handle at the end of its track has a round end; one that is cut off stops flat.
+        assert_eq!(px(bar.center().x, bar.bottom() + 2.0), px(bar.center().x, bar.center().y), "cut off at {bar:?}");
+        bar
+    };
+    let list = whole(&s, 575.0 - 14.0);
+    assert!(list.bottom() < 220.0, "{list:?}");
+    s.click("Close details");
+    s.press(Key::End);
+    for _ in 0..10 { s.frame(vec![]) }
+    assert_eq!(s.app.eng.m.selected_row(), Some(9));
+}
+
+/// Logs, Settings and long questions use the same bar.
+#[test]
+fn other_long_views_show_the_bar() {
+    for dark in [false, true] {
+        let mut s = Shown::new(600.0, 400.0, dark);
+        s.click("Settings");
+        s.save(&format!("10settings_bar_{dark}"));
+        assert!(s.handle(300.0).is_some(), "settings");
+        s.op(Verb::Update, samples()[0].clone(), State::Failed, "It didn't finish.", &"A line of the log\n".repeat(80));
+        s.key(Key::Num4, Modifiers::CTRL);
+        s.app.eng.select(Some(0));
+        s.save(&format!("11log_bar_{dark}"));
+        assert!(s.handle(300.0).is_some(), "log");
+        s.app.eng.m.ops.clear();
+        s.app.eng.m.installed = (0..60).map(|i| pkg(&format!("Many {i:02}"), &format!("Many.App{i:02}"), "1.0", "2.0", "winget")).collect();
+        s.key(Key::Num1, Modifiers::CTRL);
+        s.save(&format!("12updates_bar_{dark}"));
+        s.click("Update all");
+        s.save(&format!("13dialog_{dark}"));
     }
 }

@@ -228,8 +228,8 @@ impl App {
         };
         let mut answer = None;
         let fresh = std::mem::take(&mut self.fresh);
-        let frame = Frame::new().fill(pal::bg()).stroke(Stroke::new(1.0, pal::line())).corner_radius(SHEET as u8).inner_margin(EDGE);
-        let shown = Modal::new(Id::unique("dialog")).frame(frame).backdrop_color(Color32::from_black_alpha(110)).show(ctx, |ui| {
+        let frame = Frame::new().fill(pal::surface()).stroke(Stroke::new(1.0, pal::line())).corner_radius(SHEET as u8).inner_margin(EDGE);
+        let shown = Modal::new(Id::unique("dialog")).frame(frame).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 90.0).min(400.0));
             ui.label(RichText::new(head).font(title(TITLE)).color(pal::ink()));
             ScrollArea::vertical().max_height((ctx.content_rect().height() - 220.0).max(60.0)).show(ui, |ui| ui.label(text(words)));
@@ -295,7 +295,7 @@ impl App {
 
     fn list(&mut self, ui: &mut Ui, rect: Rect) {
         let tab = self.eng.m.tab;
-        let wide = rect.width() - 10.0; // the scroll bar's lane
+        let wide = rect.width() - SCROLL_LANE;
         // One list of positions, shared by the headings and every row.
         let lead = if tab == UPDATES { TICK } else { 0.0 };
         let at: &[f32] = if wide < 540.0 { &[0.0, 0.52, 0.76] } else { &[0.0, 0.46, 0.65, 0.86] };
@@ -338,7 +338,8 @@ impl App {
         c.set_clip_rect(area.expand2(vec2(3.0, 0.0)).intersect(ui.clip_rect()));
         c.spacing_mut().item_spacing.y = 0.0;
         let reveal = std::mem::take(&mut self.reveal);
-        ScrollArea::vertical().id_salt(("rows", tab)).auto_shrink([false, false]).show_rows(&mut c, ROW, count, |ui, range| {
+        // Without a minimum of 0, egui makes short lists 64 points tall and the last row falls below what can be seen.
+        ScrollArea::vertical().id_salt(("rows", tab)).min_scrolled_height(0.0).auto_shrink([false, false]).show_rows(&mut c, ROW, count, |ui, range| {
             let top = ui.max_rect().top() - range.start as f32 * ROW;
             let row_at = |r: usize| Rect::from_min_size(pos2(rect.left(), top + r as f32 * ROW), vec2(wide, ROW));
             if let (true, Some(r)) = (reveal, picked) { ui.scroll_to_rect(row_at(r), None) }
@@ -484,7 +485,7 @@ impl App {
                     + (i.key_pressed(Key::PageUp) as i32 - i.key_pressed(Key::PageDown) as i32) as f32 * area.height());
                 ui.painter().rect_stroke(area.expand(4.0), ROUND, Stroke::new(2.0, pal::accent()), StrokeKind::Inside);
             }
-            ScrollArea::vertical().id_salt(("text", id)).auto_shrink([false, false]).stick_to_bottom(growing).show(ui, |ui| {
+            ScrollArea::vertical().id_salt(("text", id)).min_scrolled_height(0.0).auto_shrink([false, false]).stick_to_bottom(growing).show(ui, |ui| {
                 if by != 0.0 { ui.scroll_with_delta(vec2(0.0, by)) }
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // Line by line, so a growing log only lays out what's new.
@@ -507,7 +508,7 @@ impl App {
     fn settings(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Settings").font(title(DISPLAY)).color(pal::ink()));
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(560.0f32.min(ui.available_width() - 10.0));
+            ui.set_max_width(560.0f32.min(ui.available_width()));
             card(ui, PAD, |ui| {
                 ui.label(label("Theme"));
                 if segment(ui, &mut self.look, &[(Look::System, "Same as Windows"), (Look::Light, "Light"), (Look::Dark, "Dark")]) {
@@ -527,7 +528,8 @@ impl App {
                     p.hline(r.x_range(), r.top() - 4.0, Stroke::new(1.0, pal::hair()));
                     p.text(pos2(r.left(), r.center().y - 8.5), Align2::LEFT_CENTER, m.label(), strong(BODY), pal::ink());
                     p.text(pos2(r.left(), r.center().y + 9.0), Align2::LEFT_CENTER, what, body(SMALL), pal::muted());
-                    p.text(r.right_center(), Align2::RIGHT_CENTER, word, strong(BODY), if on { pal::accent() } else { pal::muted() });
+                    let said = p.text(r.right_center(), Align2::RIGHT_CENTER, word, strong(BODY), if on { pal::accent() } else { pal::muted() });
+                    if on { p.text(said.left_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, ic::CHECK, icons(14.0), pal::accent()); }
                     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {word}", m.label())));
                 }
                 if self.eng.managers.winget.is_none() && button(ui, "Get WinGet").clicked() { get_winget() }

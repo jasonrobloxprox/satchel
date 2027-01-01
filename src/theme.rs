@@ -4,16 +4,18 @@ use egui::{epaint::CornerRadius, *};
 /// Colours by role. Read at runtime, so the theme can change while the app is open.
 pub mod pal {
     use egui::Color32;
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::cell::Cell;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST};
 
     const ROLES: usize = 13;
     // deep, bg, surface, raised, line, ink, muted, accent, fill, on_fill, bad, pick, on_pick
-    const LIGHT: [u32; ROLES] = [0xE9EFEC, 0xFFFFFF, 0xF3F7F5, 0xE2EAE6, 0xCBD5D1, 0x16302B, 0x4C635D, 0x0B6B57, 0x0B6B57, 0xFFFFFF, 0xA3262A, 0xD8E8E2, 0x16302B];
-    const DARK: [u32; ROLES] = [0x0F1513, 0x151C1A, 0x1B2422, 0x25302D, 0x35433F, 0xEAF1EE, 0x98A8A2, 0x5FC9AC, 0x12735D, 0xFFFFFF, 0xEB7480, 0x1F3A33, 0xEAF1EE];
-    static NOW: [AtomicU32; ROLES] = [const { AtomicU32::new(0) }; ROLES];
+    const LIGHT: [u32; ROLES] = [0xECECED, 0xFFFFFF, 0xF5F5F6, 0xE5E5E7, 0xCDCDD1, 0x1C1C1E, 0x5A5A60, 0x0F0F10, 0x242426, 0xFFFFFF, 0xA3262A, 0xDCDCE0, 0x1C1C1E];
+    /// Matte black: near-black behind, charcoal on top, and off-white for what can be acted on.
+    const DARK: [u32; ROLES] = [0x0E0E0F, 0x161617, 0x202022, 0x2A2A2C, 0x3D3D40, 0xF0F0F1, 0xA0A0A5, 0xE4E4E7, 0xDCDCDF, 0x161617, 0xEB7480, 0x38383B, 0xF0F0F1];
+    // Only the thread that draws uses these.
+    thread_local! { static NOW: Cell<[u32; ROLES]> = const { Cell::new([0; ROLES]) } }
 
     /// The person's own high-contrast colours win over either theme. Returns whether anything changed.
     pub fn set(dark: bool) -> bool {
@@ -28,11 +30,9 @@ pub mod pal {
                 c = [bg, bg, bg, bg, fg, fg, fg, hi, hi, on, fg, hi, on];
             }
         }
-        let mut changed = false;
-        for (slot, c) in NOW.iter().zip(c) { changed |= slot.swap(c, Relaxed) != c }
-        changed
+        NOW.replace(c) != c
     }
-    fn at(i: usize) -> Color32 { let c = NOW[i].load(Relaxed); Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8) }
+    fn at(i: usize) -> Color32 { let c = NOW.get()[i]; Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8) }
     /// Behind everything: title bar, navigation and the job strip.
     pub fn deep() -> Color32 { at(0) }
     pub fn bg() -> Color32 { at(1) }
@@ -52,6 +52,8 @@ pub mod pal {
     /// The chosen row, and the words on it.
     pub fn pick() -> Color32 { at(11) }
     pub fn on_pick() -> Color32 { at(12) }
+    /// The scroll bar's handle. Its track is `raised`, so the two must stay well apart.
+    pub fn thumb() -> Color32 { super::mix(line(), muted(), 0.6) }
     /// The faint line between things.
     pub fn hair() -> Color32 { super::mix(bg(), line(), 0.6) }
     pub fn dark() -> bool { let c = bg(); c.r() as u32 + c.g() as u32 + (c.b() as u32) < 384 }
@@ -83,6 +85,9 @@ pub const ROUND_CARD: f32 = 8.0;
 /// Every ordinary button and field.
 pub const TALL: f32 = 32.0;
 pub const MOTION: f32 = 0.14;
+/// The scroll bar, and the room it takes beside what it scrolls.
+pub const SCROLL: f32 = 10.0;
+pub const SCROLL_LANE: f32 = SCROLL + 4.0;
 
 pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -142,7 +147,7 @@ pub fn apply(ctx: &Context) {
         s.spacing.item_spacing = vec2(GAP, GAP);
         s.spacing.button_padding = vec2(10.0, 5.0);
         s.spacing.interact_size.y = 28.0;
-        s.spacing.scroll = style::ScrollStyle::thin();
+        s.spacing.scroll = style::ScrollStyle { bar_width: SCROLL, bar_inner_margin: SCROLL_LANE - SCROLL, handle_min_length: 36.0, ..style::ScrollStyle::solid() };
         s.interaction.selectable_labels = false;
         s.interaction.tooltip_delay = 0.25;
         s.text_styles = [
@@ -162,12 +167,14 @@ pub fn apply(ctx: &Context) {
         v.selection.bg_fill = mix(pal::raised(), pal::accent(), 0.25);
         v.selection.stroke = Stroke::new(1.5, pal::accent());
         v.hyperlink_color = pal::accent();
-        for (w, fill, text) in [
-            (&mut v.widgets.noninteractive, pal::surface(), pal::ink()), (&mut v.widgets.inactive, pal::raised(), pal::ink()),
-            (&mut v.widgets.hovered, pal::line(), pal::ink()), (&mut v.widgets.active, pal::line(), pal::accent()),
-            (&mut v.widgets.open, pal::line(), pal::ink()),
+        v.text_cursor.stroke = Stroke::new(2.0, pal::ink());
+        // egui paints scroll handles with `bg_fill` over a track of `extreme_bg_color`; the same colour for both hides the bar.
+        for (w, fill, solid, text) in [
+            (&mut v.widgets.noninteractive, pal::surface(), pal::surface(), pal::ink()), (&mut v.widgets.inactive, pal::raised(), pal::thumb(), pal::ink()),
+            (&mut v.widgets.hovered, pal::line(), pal::muted(), pal::ink()), (&mut v.widgets.active, pal::line(), pal::ink(), pal::accent()),
+            (&mut v.widgets.open, pal::line(), pal::line(), pal::ink()),
         ] {
-            w.bg_fill = fill;
+            w.bg_fill = solid;
             w.weak_bg_fill = fill;
             w.bg_stroke = Stroke::new(1.0, if text == pal::ink() { mix(pal::raised(), pal::ink(), 0.07) } else { pal::line() });
             w.fg_stroke = Stroke::new(1.5, text);
@@ -208,8 +215,9 @@ pub fn primary(ui: &mut Ui, words: &str) -> Response {
     primary_icon(ui, "", words, vec2(0.0, TALL))
 }
 pub fn primary_icon(ui: &mut Ui, icon: &str, words: &str, size: Vec2) -> Response {
-    let a = pal::fill();
-    press(ui, [a, mix(a, Color32::WHITE, 0.1), mix(a, Color32::BLACK, 0.12)], mix(a, Color32::WHITE, 0.14), pal::on_fill(), icon, words, size)
+    // Towards the words, so hover and press show on a light fill as well as a dark one.
+    let (a, on) = (pal::fill(), pal::on_fill());
+    press(ui, [a, mix(a, on, 0.14), mix(a, on, 0.28)], mix(a, on, 0.14), on, icon, words, size)
 }
 pub fn button(ui: &mut Ui, words: &str) -> Response {
     button_icon(ui, "", words, vec2(0.0, TALL))

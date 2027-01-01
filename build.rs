@@ -32,9 +32,9 @@ fn icon(n: u32) -> Vec<u8> {
     };
     let colour = |x: f32, y: f32| -> Option<[f32; 3]> {
         if rounded(x, y, 0.42, 0.50, 0.58, 0.68, 0.03) { return Some([245.0, 158.0, 30.0]) }
-        if rounded(x, y, 0.06, 0.26, 0.94, 0.60, 0.12) { return Some([11.0, 107.0, 87.0]) }
-        if rounded(x, y, 0.10, 0.30, 0.90, 0.92, 0.10) { return Some([22.0, 48.0, 43.0]) }
-        if rounded(x, y, 0.30, 0.08, 0.70, 0.40, 0.12) && !rounded(x, y, 0.39, 0.17, 0.61, 0.40, 0.05) { return Some([22.0, 48.0, 43.0]) }
+        if rounded(x, y, 0.06, 0.26, 0.94, 0.60, 0.12) { return Some([176.0, 176.0, 181.0]) }
+        if rounded(x, y, 0.10, 0.30, 0.90, 0.92, 0.10) { return Some([112.0, 112.0, 117.0]) }
+        if rounded(x, y, 0.30, 0.08, 0.70, 0.40, 0.12) && !rounded(x, y, 0.39, 0.17, 0.61, 0.40, 0.05) { return Some([112.0, 112.0, 117.0]) }
         None
     };
     let mut d = Vec::new();
