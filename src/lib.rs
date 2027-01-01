@@ -5,6 +5,7 @@ pub mod json;
 pub mod managers;
 pub mod parse;
 pub mod proc;
+pub mod progress;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Mgr { Winget, Scoop, Choco }

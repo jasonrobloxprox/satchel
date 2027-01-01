@@ -19,7 +19,8 @@ Windows' 260-character path limit applies, so set `CARGO_TARGET_DIR` to a short 
 Behaviour:
 - `src/engine.rs` the job queue, lookups, saved list, and what may be done when
 - `src/parse.rs` reads tables by column position and never by English words
-- `src/proc.rs` runs commands without a shell; WinGet stays outside job objects (the comment there says why)
+- `src/proc.rs` runs commands without a shell; WinGet stays outside job objects (the comment there says why), and gets a hidden console for installs, because it only reports progress to a terminal
+- `src/progress.rs` which step a job is on and how far, from what the package manager prints
 - `src/managers.rs` commands, exit codes and plain-language errors
 - `src/elevate.rs` short-lived administrator helper for Chocolatey
 
@@ -32,6 +33,7 @@ Window:
 
 ## Test
 - `cargo test`: parsing, process handling, and the screens (clicks and keys, without opening a window)
+- `JOB="winget|install|Some.App" cargo test --test progress -- --ignored --nocapture`: runs a real job, which changes the PC, and prints its progress
 - `SHOTS=<folder> cargo test pictures`: saves a picture of every screen at three sizes, light and dark
 - `cargo test --test overlap -- --ignored --test-threads=1`: real WinGet, read-only
 - `SATCHEL_EXE=<path> cargo test --test elevated -- --ignored`: Chocolatey helper, asks for a package that doesn't exist

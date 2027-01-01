@@ -274,6 +274,26 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
+/// How far something has got. `busy` is the part being worked on that can't be measured: a light moves
+/// over it, dimmer than the bar so it isn't taken for progress.
+pub fn meter(ui: &Ui, r: Rect, percent: u8, busy: Option<Rangef>, ink: Color32) {
+    let at = |p: f32| r.left() + r.width() * p / 100.0;
+    let p = ui.painter();
+    p.rect_filled(r, r.height() / 2.0, pal::raised());
+    if let Some(b) = busy {
+        let (from, to) = (at(b.min), at(b.max));
+        let moving = ui.style().animation_time > 0.0;
+        let long = if moving { (to - from) * 0.35 } else { to - from };
+        // There and back every 2.4 seconds.
+        let t = if moving { (ui.input(|i| i.time) / 2.4 * std::f64::consts::TAU).sin() as f32 * 0.5 + 0.5 } else { 0.0 };
+        let x = from + (to - from - long) * t;
+        p.rect_filled(Rect::from_x_y_ranges(x..=x + long, r.y_range()), r.height() / 2.0, pal::thumb());
+        // A few pictures a second are enough to show it is alive, and cost a slow laptop little.
+        if moving { ui.ctx().request_repaint_after(std::time::Duration::from_millis(80)) }
+    }
+    if percent > 0 { p.rect_filled(r.with_max_x(at(percent as f32)), r.height() / 2.0, ink); }
+}
+
 /// One line of text that ends in "…" when it doesn't fit.
 pub fn fit(p: &Painter, at: Pos2, side: Align2, words: impl Into<String>, font: FontId, ink: Color32, width: f32) -> Rect {
     let mut job = text::LayoutJob::simple_singleline(words.into(), font, ink);

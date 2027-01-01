@@ -48,7 +48,7 @@ pub fn run(helper: &Path, verb: Verb, id: &str, cancel: &AtomicBool, on: &mut dy
             if ConnectNamedPipe(pipe.0, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED { break }
             if cancel.load(Ordering::Relaxed) || WaitForSingleObject(process.0, 50) == WAIT_OBJECT_0 { break }
         }
-        let (end, bytes) = proc::pump(pipe.0, process.0, cancel, None, on);
+        let (end, bytes) = proc::pump(pipe.0, process.0, None, cancel, None, on);
         drop(pipe); // On cancel this is what tells the helper to stop everything it started.
         if end == End::Cancelled { WaitForSingleObject(process.0, 5000); }
         Ok((end, proc::decode(&bytes)))

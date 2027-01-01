@@ -1,7 +1,7 @@
 //! The screens. They read the engine's state and call it; no rule about packages is decided here.
 use crate::{theme::*, window::{Ask, Look}};
 use egui::*;
-use satchel_core::engine::{doing, state_word, strip_text, verb, Confirm, Engine, State, ACTIVITY, FIND, INSTALLED, UPDATES};
+use satchel_core::engine::{doing, state_word, strip_text, verb, Confirm, Engine, Op, State, ACTIVITY, FIND, INSTALLED, UPDATES};
 use satchel_core::{wide, Mgr};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -10,6 +10,8 @@ const BAR: f32 = 46.0;
 const RAIL: f32 = 176.0;
 const RAIL_SLIM: f32 = 52.0;
 const STRIP: f32 = 44.0;
+/// With a job running: its name, its step and the bar.
+const STRIP_BUSY: f32 = 72.0;
 /// Corner of the sheet the page sits on.
 const SHEET: f32 = 10.0;
 /// Pages stop growing here and sit in the middle, or tables get a hole in them on big screens.
@@ -71,7 +73,7 @@ impl App {
         let all = ui.max_rect();
         let slim = all.width() < 760.0;
         let rail = if slim { RAIL_SLIM } else { RAIL };
-        let foot = all.bottom() - STRIP;
+        let foot = all.bottom() - if self.eng.m.running().is_some() { STRIP_BUSY } else { STRIP };
         self.bar(ui, all.with_max_y(all.top() + BAR), rail);
         self.rail(ui, Rect::from_min_max(all.min + vec2(0.0, BAR), pos2(all.left() + rail, foot)), slim);
         let page = Rect::from_min_max(all.min + vec2(rail, BAR), pos2(all.right() - 8.0, foot));
@@ -201,11 +203,13 @@ impl App {
         let stopping = m.running().is_some_and(|o| o.cancel.load(Ordering::Relaxed));
         let words = strip_text(m, &self.eng.managers);
         let bad = !running && m.ops.iter().rev().find(|o| o.state != State::Waiting).is_some_and(|o| o.state == State::Failed);
-        if let Some(p) = m.running().and_then(|o| o.pct).filter(|p| *p < 100) {
-            let track = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 3.0), vec2(rect.width() - 16.0, 3.0));
-            ui.painter().rect_filled(track, 1.5, pal::raised());
-            ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * p as f32 / 100.0), 1.5, pal::accent());
+        let good = !running && m.ops.iter().rev().find(|o| o.state != State::Waiting).is_some_and(|o| o.state == State::Done);
+        if let Some(o) = m.running() {
+            let track = Rect::from_min_size(pos2(rect.left() + 18.0, rect.bottom() - 16.0), vec2(rect.width() - 36.0, 6.0));
+            progress(ui, track, o);
         }
+        let overall = m.running().map(|o| o.progress.overall()).or(good.then_some(100));
+        let rect = if running { rect.with_max_y(rect.bottom() - 20.0) } else { rect };
         let inner = rect.shrink2(vec2(18.0, 7.0)).translate(vec2(0.0, 1.0));
         let mut left = inner.right();
         ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)), |ui| if running {
@@ -214,10 +218,16 @@ impl App {
             left = ui.min_rect().left() - GAP;
         });
         let ink = if running { pal::ink() } else if bad { pal::bad() } else { pal::muted() };
-        let r = fit(ui.painter(), inner.left_center(), Align2::LEFT_CENTER, &words, if running { strong(BODY) } else { body(BODY) }, ink, left - inner.left());
+        let (first, second) = words.split_once('\n').unwrap_or((&words, ""));
+        let mut at = inner.left_center();
+        if good { ui.painter().text(at, Align2::LEFT_CENTER, ic::CHECK, icons(15.0), pal::accent()); at.x += 22.0; }
+        if let Some(p) = overall { left = ui.painter().text(pos2(left - 4.0, at.y), Align2::RIGHT_CENTER, format!("{p}%"), title(TITLE), pal::ink()).left() - PAD; }
+        if !second.is_empty() { fit(ui.painter(), at + vec2(0.0, 9.5), Align2::LEFT_CENTER, second, body(SMALL), pal::muted(), left - at.x); at.y -= 8.5; }
+        let r = fit(ui.painter(), at, Align2::LEFT_CENTER, first, if running { strong(BODY) } else { body(BODY) }, if good { pal::ink() } else { ink }, left - at.x);
+        let words = overall.filter(|_| running).map_or(words.clone(), |p| format!("{}. {p}% overall", words.replace('\n', ". ")));
         let resp = ui.interact(r, Id::unique("strip"), Sense::hover());
         resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &words));
-        if inner.left() + r.width() >= left - 2.0 { resp.on_hover_text(&words); }
+        if r.right() >= left - 2.0 { resp.on_hover_text(&words); }
     }
 
     fn dialogs(&mut self, ctx: &Context) {
@@ -427,7 +437,11 @@ impl App {
         let op = m.chosen_op();
         let can = m.allowed();
         let (head, meta, words, growing) = if let Some(o) = op {
-            let meta = match o.state { State::Failed | State::Cancelled => o.note.clone(), _ if !o.note.is_empty() => format!("{}. {}.", state_word(o), o.note), _ => state_word(o) };
+            let meta = match o.state {
+                State::Running => format!("{}. {}% overall.", o.progress.words(), o.progress.overall()),
+                State::Done => format!("{} successfully. {}", state_word(o), o.note).trim_end().into(),
+                State::Failed | State::Cancelled => o.note.clone(), _ => state_word(o),
+            };
             (format!("{} {}", verb(o.verb), p.name), meta, if o.log.is_empty() { "No log yet." } else { o.log.as_str() }, o.state == State::Running)
         } else {
             let meta = match m.have(&key) {
@@ -473,6 +487,10 @@ impl App {
             fit(ui.painter(), row.left_center(), Align2::LEFT_CENTER, &head, title(LARGE), pal::ink(), left - row.left());
             ui.add_space(2.0);
             ui.label(if failed { text(&meta).color(pal::bad()) } else { quiet(&meta) });
+            if let Some(o) = self.eng.m.chosen_op().filter(|o| o.state != State::Waiting && o.started.is_some()) {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                progress(ui, r, o);
+            }
             if !known { return }
             ui.add_space(4.0);
             let area = ui.available_rect_before_wrap();
@@ -543,6 +561,18 @@ fn get_winget() {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let null = std::ptr::null();
     unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide("ms-windows-store://pdp/?ProductId=9NBLGGH4NNS1").as_ptr(), null, null, SW_SHOWNORMAL); }
+}
+
+/// A job's bar. It stops where a failed or cancelled job stopped.
+fn progress(ui: &Ui, r: Rect, o: &Op) {
+    let (at, of) = o.progress.place();
+    // The part being worked on: to the end of this step, or of everything when an earlier round already got past that.
+    let busy = (o.state == State::Running && o.progress.part.is_none()).then(|| {
+        let (so_far, end) = (o.progress.overall() as f32, at as f32 * 100.0 / of as f32);
+        Rangef::new(so_far, if end > so_far + 5.0 { end } else { 100.0 })
+    });
+    let ink = match o.state { State::Failed => pal::bad(), State::Cancelled => pal::muted(), _ => pal::accent() };
+    meter(ui, r, o.progress.overall(), busy, ink);
 }
 
 /// A button that fits the job strip.

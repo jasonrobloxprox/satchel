@@ -120,9 +120,9 @@ impl Managers {
 
     /// Installs, updates or removes one app. `Ok` holds a short success note.
     pub fn change(&self, verb: Verb, p: &Pkg, helper: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(Ev)) -> Result<String, Failure> {
-        if !parse::valid_id(p.mgr, &p.id) { return Err(Failure::Error("Satchel stopped because this app's ID isn't safe to use.".into())) }
-        let fail = |e: u32| if e == 1223 { Failure::Error("Windows asked for permission and the answer was No. Choose Try again, then Yes.".into()) }
-            else { Failure::Error(format!("{} couldn't start (Windows error {e}). Restart the laptop and try again.", p.mgr.label())) };
+        if !parse::valid_id(p.mgr, &p.id) { return Err(Failure::Error("Satchel stopped because this app's ID isn't safe to use.".into(), None)) }
+        let fail = |e: u32| if e == 1223 { Failure::Error("Windows asked for permission and the answer was No. Choose Try again, then Yes.".into(), None) }
+            else { Failure::Error(format!("{} couldn't start (Windows error {e}). Restart the laptop and try again.", p.mgr.label()), None) };
         let end = match p.mgr {
             Mgr::Winget => {
                 let exe = self.winget.as_deref().ok_or_else(|| fail(2))?;
@@ -142,14 +142,14 @@ impl Managers {
                 if let End::Exited(_) = end {
                     let now = scoop_installed(root).into_iter().find(|a| a.id.eq_ignore_ascii_case(&p.id));
                     let done = match verb { Verb::Install => now.is_some(), Verb::Uninstall => now.is_none(), Verb::Update => now.is_some_and(|a| a.available.is_empty()) };
-                    if !done { return Err(Failure::Error("Scoop finished, but the change didn't happen. The log below says why.".into())) }
+                    if !done { return Err(Failure::Error("Scoop finished, but the change didn't happen. The log below says why.".into(), None)) }
                     return Ok(String::new());
                 }
                 end
             }
         };
         match end {
-            End::Exited(c) => match success(p.mgr, c) { Some(n) => Ok(n.into()), None => Err(Failure::Error(explain(p.mgr, c))) },
+            End::Exited(c) => match success(p.mgr, c) { Some(n) => Ok(n.into()), None => Err(Failure::Error(explain(p.mgr, c), Some(c))) },
             _ => Err(Failure::Cancelled),
         }
     }
@@ -166,7 +166,8 @@ impl Managers {
     }
 }
 
-pub enum Failure { Cancelled, Error(String) }
+/// What went wrong in words, with the package manager's exit code when it got that far.
+pub enum Failure { Cancelled, Error(String, Option<u32>) }
 
 pub fn winget_args(verb: Verb, p: &Pkg) -> Vec<&str> {
     let word = match verb { Verb::Install => "install", Verb::Update => "upgrade", Verb::Uninstall => "uninstall" };
@@ -190,7 +191,7 @@ fn run_steady(exe: &Path, args: &[&str], kind: Kind, cancel: &AtomicBool, limit:
     loop {
         let o = proc::run(exe, args, kind, cancel, limit, on)?;
         tries += 1;
-        if o.end != End::Exited(0x8A15_0001) || !o.text.trim().is_empty() || tries == 4 || cancelled(cancel) { return Ok(o) }
+        if o.end != End::Exited(0x8A15_0001) || !parse::readable(&o.text).trim().is_empty() || tries == 4 || cancelled(cancel) { return Ok(o) }
         std::thread::sleep(Duration::from_millis(300 * tries));
     }
 }
@@ -207,6 +208,7 @@ fn ask(m: Mgr, exe: Option<&Path>, args: &[&str], cancel: &AtomicBool) -> Result
 }
 
 const NOTHING_FOUND: u32 = 0x8A15_0014;
+pub const MISMATCH: &str = "The downloaded file didn't match what its publisher listed, so it wasn't installed. Try again in a day or two.";
 
 fn table(code: u32, rows: Vec<Pkg>) -> Result<Vec<Pkg>, String> {
     if !rows.is_empty() || code == NOTHING_FOUND { Ok(rows) }
@@ -236,7 +238,7 @@ pub fn explain(m: Mgr, code: u32) -> String {
     let known = match (m, code) {
         (Mgr::Winget, 0x8A15_0008) => "The download failed. Check the internet connection and try again.",
         (Mgr::Winget, 0x8A15_0010) => "There's no version of this app for this laptop.",
-        (Mgr::Winget, 0x8A15_0011) => "The downloaded file didn't match what its publisher listed, so it wasn't installed. Try again in a day or two.",
+        (Mgr::Winget, 0x8A15_0011) => MISMATCH,
         (Mgr::Winget, NOTHING_FOUND) => "WinGet couldn't find this app any more. Choose Check again to refresh the list.",
         (Mgr::Winget, 0x8A15_0016) => "More than one installed app matches. Uninstall it from Windows Settings, under Apps.",
         (Mgr::Winget, 0x8A15_0019) => "This app needs administrator permission. Close Satchel, right-click it, choose Run as administrator, and try again.",

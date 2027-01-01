@@ -162,3 +162,13 @@ fn scoop_from_disk() {
     assert!(managers::scoop_search(&root, "broken").is_empty());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn terminal_signals_give_progress_in_any_language() {
+    // From WinGet 1.30 in a terminal.
+    assert_eq!(parse::percent("\r  \u{1b}]9;4;1;88\u{1b}\\\u{1b}[38;2;0;120;212m███▍   \u{1b}[m  52.4 MB / 59.4 MB"), Some(88));
+    assert_eq!(parse::percent("██  59.4 MB / 59.4 MB\u{1b}]9;4;0;0\u{1b}\\\r\n"), None);
+    assert_eq!(parse::percent("https://x.test/a.exe\u{1b}]9;4;3;0\u{1b}\\\r\n   - "), None);
+    assert_eq!(parse::readable("\u{1b}[2J\u{1b}]0;C:\\winget.exe\u{7}\u{1b}[?25lFound \u{1b}[96mjq\u{1b}[m\r\n"), "Found jq\r\n");
+    for back in ["\r     \r", "\u{1b}[2;1H", "\u{1b}[G", "\u{8}\u{8}\u{8}\u{8}\u{8}"] { assert_eq!(parse::readable(&format!("   - {back}No package\r\n")), "No package\r\n", "{back:?}") }
+}

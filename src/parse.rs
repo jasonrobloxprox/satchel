@@ -23,8 +23,14 @@ pub fn clean_line(raw: &str) -> String {
         if c == '\u{1b}' {
             if it.peek() == Some(&'[') {
                 it.next();
-                for d in it.by_ref() { if ('@'..='~').contains(&d) { break } }
+                // Moving the cursor back to a column starts the line again, as `\r` does.
+                for d in it.by_ref() { if ('@'..='~').contains(&d) { if matches!(d, 'G' | 'H') { out.clear() } break } }
+            } else if it.peek() == Some(&']') {
+                // A message to the terminal itself, such as its title, up to a bell or ESC \.
+                while let Some(d) = it.next() { if d == '\u{7}' { break } if d == '\u{1b}' { it.next(); break } }
             }
+        } else if c == '\u{8}' {
+            out.pop();
         } else if c == '\t' || !c.is_control() && c != '\u{feff}' {
             out.push(c);
         }
@@ -152,8 +158,16 @@ pub fn choco(text: &str) -> Vec<Pkg> {
     }).collect()
 }
 
-/// Download progress from the newest piece of output: `42%` or `1.5 MB / 3.0 MB`.
+/// Progress from the newest piece of output: the signal programs send a terminal for its taskbar button
+/// (`ESC ] 9 ; 4 ; 1 ; 42`), `42%` or `1.5 MB / 3.0 MB`.
 pub fn percent(text: &str) -> Option<u8> {
+    const SIGNAL: &str = "\u{1b}]9;4;";
+    if let Some(i) = text.rfind(SIGNAL) {
+        // Any state but 1 means "busy", "stopped" or "nothing to show".
+        let n = text[i + SIGNAL.len()..].strip_prefix("1;")?;
+        let end = n.find(['\u{1b}', '\u{7}'])?;
+        return n[..end].parse::<u8>().ok().map(|n| n.min(100));
+    }
     let tail = text.rsplit(['\r', '\n']).find(|s| !s.trim().is_empty())?;
     if let Some(p) = tail.rfind('%') {
         let digits: String = tail[..p].trim_end().chars().rev()

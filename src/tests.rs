@@ -2,7 +2,7 @@
 use crate::{app::App, raster::Raster, theme, window::{Ask, Look}};
 use egui::*;
 use satchel_core::engine::{Engine, Op, State, ACTIVITY, FIND, INSTALLED, UPDATES};
-use satchel_core::{managers::Managers, Mgr, Pkg, Verb};
+use satchel_core::{managers::Managers, progress::Progress, Mgr, Pkg, Verb};
 use std::sync::Arc;
 
 struct Shown { app: App, ctx: Context, raster: Raster, size: Vec2, time: f64, names: Vec<(String, Rect)>, scale: f32 }
@@ -86,7 +86,10 @@ impl Shown {
     fn chosen(&self) -> String { self.app.eng.m.chosen().map(|p| p.name).unwrap_or_default() }
     fn op(&mut self, verb: Verb, p: Pkg, state: State, note: &str, log: &str) {
         let id = 1000 + self.app.eng.m.ops.len() as u32;
-        self.app.eng.m.ops.push(Op { id, verb, pkg: p, state, note: note.into(), log: log.into(), pct: (state == State::Running).then_some(42),
+        let mut progress = Progress::new(p.mgr, verb);
+        if state != State::Waiting { progress.text("Found it\nDownloading https://example.com/setup.exe"); progress.percent(42) }
+        if state == State::Done { progress.finish() }
+        self.app.eng.m.ops.push(Op { id, verb, pkg: p, state, note: note.into(), log: log.into(), progress,
             started: Some(std::time::Instant::now()), quiet: false, cancel: Default::default() });
         self.app.eng.m.build_view();
     }
@@ -168,6 +171,30 @@ fn pictures() {
     s.scale = 1.5;
     s.press(Key::ArrowDown);
     s.save("9scaled_150");
+}
+
+/// A job from start to end, in the strip and in Activity.
+#[test]
+fn progress_is_shown_and_ends_clearly() {
+    for (w, h) in [(600.0, 400.0), (980.0, 640.0)] {
+        for dark in [false, true] {
+            let mut s = Shown::new(w, h, dark);
+            let tag = format!("{w}x{h}_{}", if dark { "dark" } else { "light" });
+            s.op(Verb::Install, samples()[4].clone(), State::Running, "", "Downloading\n");
+            s.key(Key::Num4, Modifiers::CTRL);
+            s.app.eng.select(Some(0));
+            s.settle();
+            assert!(s.names.iter().any(|n| n.0.starts_with("Installing VLC media player. Step 2 of 4: Downloading, 42% (") && n.0.ends_with("35% overall")), "{:?}", s.names);
+            s.save(&format!("15measured_{tag}"));
+            s.app.eng.m.ops[0].progress.text("Verified");
+            s.save(&format!("16busy_{tag}"));
+            assert!(s.names.iter().any(|n| n.0.contains("Step 4 of 4: Installing (") && n.0.ends_with("75% overall")), "{:?}", s.names);
+            s.app.eng.m.ops[0].state = State::Done;
+            s.app.eng.m.ops[0].progress.finish();
+            s.save(&format!("17done_{tag}"));
+            assert!(s.has("Installed VLC media player successfully"));
+        }
+    }
 }
 
 #[test]

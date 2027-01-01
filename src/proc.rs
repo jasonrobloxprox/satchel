@@ -14,6 +14,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, COORD, HPCON};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
@@ -86,13 +87,14 @@ pub fn decode(bytes: &[u8]) -> String {
 
 /// Reads a pipe until `process` ends, reporting as it goes. Waiting on the process and not on the
 /// pipe matters: an app started by an installer can hold the pipe open for hours.
-pub fn pump(pipe: HANDLE, process: HANDLE, cancel: &AtomicBool, limit: Option<Duration>, on: &mut dyn FnMut(Ev)) -> (End, Vec<u8>) {
+pub fn pump(pipe: HANDLE, process: HANDLE, console: Option<&Terminal>, cancel: &AtomicBool, limit: Option<Duration>, on: &mut dyn FnMut(Ev)) -> (End, Vec<u8>) {
     let (mut all, mut pending) = (Vec::new(), Vec::new());
     let (started, mut last) = (Instant::now(), Instant::now());
     let mut buf = [0u8; 8192];
     loop {
         let ended = unsafe { WaitForSingleObject(process, 80) } == WAIT_OBJECT_0;
         let mut got = false;
+        if let (true, Some(c)) = (ended, console) { let rest = c.close(pipe); got = !rest.is_empty(); all.extend_from_slice(&rest); pending.extend(rest) }
         // Bounded, so endless output can't keep us from noticing a cancel.
         for _ in 0..256 {
             let (mut avail, mut n) = (0u32, 0u32);
@@ -107,12 +109,13 @@ pub fn pump(pipe: HANDLE, process: HANDLE, cancel: &AtomicBool, limit: Option<Du
         }
         if got {
             last = Instant::now();
-            if let Some(p) = parse::percent(&String::from_utf8_lossy(&pending)) { on(Ev::Percent(p)) }
+            let percent = parse::percent(&String::from_utf8_lossy(&pending));
             if let Some(cut) = pending.iter().rposition(|&b| b == b'\n') {
                 let text = parse::readable(&decode(&pending[..=cut]));
                 pending.drain(..=cut);
                 if !text.trim().is_empty() { on(Ev::Text(&text)) }
             }
+            if let Some(p) = percent { on(Ev::Percent(p)) } // after the line that says what it measures
             if pending.len() > 1 << 16 { pending.clear() }
         } else { on(Ev::Quiet(last.elapsed())) }
         if ended {
@@ -127,6 +130,47 @@ pub fn pump(pipe: HANDLE, process: HANDLE, cancel: &AtomicBool, limit: Option<Du
         if cancel.load(Ordering::Relaxed) { return (End::Cancelled, all) }
         if limit.is_some_and(|l| started.elapsed() > l) { return (End::TimedOut, all) }
     }
+}
+
+/// A console without a window. WinGet reports progress only to a terminal, never to a plain pipe.
+pub struct Terminal { id: HPCON, closed: std::cell::Cell<bool>, _input: Handle }
+impl Terminal {
+    fn open() -> Option<(Terminal, Handle)> {
+        unsafe {
+            let (mut ir, mut iw, mut or, mut ow) = (null_mut(), null_mut(), null_mut(), null_mut());
+            if CreatePipe(&mut ir, &mut iw, null(), 0) == 0 { return None }
+            let (ir, iw) = (Handle(ir), Handle(iw));
+            if CreatePipe(&mut or, &mut ow, null(), 1 << 16) == 0 { return None }
+            let (or, ow) = (Handle(or), Handle(ow));
+            let mut id = 0;
+            // Wide, so long lines aren't broken in the log.
+            if CreatePseudoConsole(COORD { X: 500, Y: 50 }, ir.0, ow.0, 0, &mut id) < 0 { return None }
+            Some((Terminal { id, closed: Default::default(), _input: iw }, or))
+        }
+    }
+    /// Closes it and returns what was still on its way. Older Windows waits in the close call until
+    /// that has been read, so closing happens on another thread; the limit is for one that never ends.
+    fn close(&self, pipe: HANDLE) -> Vec<u8> {
+        let mut rest = Vec::new();
+        if self.closed.replace(true) { return rest }
+        let id = self.id;
+        std::thread::spawn(move || unsafe { ClosePseudoConsole(id) });
+        let (t, mut buf) = (Instant::now(), [0u8; 8192]);
+        while t.elapsed() < Duration::from_secs(3) {
+            let (mut avail, mut n) = (0u32, 0u32);
+            unsafe {
+                if PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut avail, null_mut()) == 0 { break }
+                if avail == 0 { std::thread::sleep(Duration::from_millis(5)); continue }
+                if ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut n, null_mut()) == 0 { break }
+            }
+            rest.extend_from_slice(&buf[..n as usize]);
+        }
+        rest
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) { if !self.closed.get() { let id = self.id; std::thread::spawn(move || unsafe { ClosePseudoConsole(id) }); } }
 }
 
 struct Attrs(Vec<usize>);
@@ -191,6 +235,7 @@ pub fn run(exe: &Path, args: &[&str], kind: Kind, cancel: &AtomicBool, limit: Op
     let mut cmd = wide(&cmd);
     let app = wide(&exe.to_string_lossy());
     let dir = wide(&system_dir());
+    let terminal = if !grouped && kind == Kind::Change { Terminal::open() } else { None };
     unsafe {
         let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: null_mut(), bInheritHandle: 1 };
         let (mut r, mut w) = (null_mut(), null_mut());
@@ -209,28 +254,36 @@ pub fn run(exe: &Path, args: &[&str], kind: Kind, cancel: &AtomicBool, limit: Op
         if InitializeProcThreadAttributeList(attrs.ptr(), 2, 0, &mut size) == 0 { return Err(GetLastError()) }
         let inherit = [w.0, nul.0];
         let jobs = [job.0];
-        if UpdateProcThreadAttribute(attrs.ptr(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, inherit.as_ptr() as _, size_of_val(&inherit), null_mut(), null()) == 0
+        if let Some((t, _)) = &terminal {
+            if UpdateProcThreadAttribute(attrs.ptr(), 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, t.id as _, size_of::<HPCON>(), null_mut(), null()) == 0 { return Err(GetLastError()) }
+        } else if UpdateProcThreadAttribute(attrs.ptr(), 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, inherit.as_ptr() as _, size_of_val(&inherit), null_mut(), null()) == 0
             || grouped && UpdateProcThreadAttribute(attrs.ptr(), 0, PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, jobs.as_ptr() as _, size_of_val(&jobs), null_mut(), null()) == 0
         { return Err(GetLastError()) }
 
         let mut si: STARTUPINFOEXW = zeroed();
         si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = nul.0;
-        si.StartupInfo.hStdOutput = w.0;
-        si.StartupInfo.hStdError = w.0;
+        // With a terminal these stay empty, which makes Windows connect the program to it.
+        if terminal.is_none() {
+            si.StartupInfo.hStdInput = nul.0;
+            si.StartupInfo.hStdOutput = w.0;
+            si.StartupInfo.hStdError = w.0;
+        }
         si.lpAttributeList = attrs.ptr();
         let mut pi: PROCESS_INFORMATION = zeroed();
         let prio = if kind == Kind::Change { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
-        if CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), null(), null(), 1, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | prio,
+        let (inherits, window) = if terminal.is_some() { (0, 0) } else { (1, CREATE_NO_WINDOW) };
+        if CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), null(), null(), inherits, window | EXTENDED_STARTUPINFO_PRESENT | prio,
             null(), dir.as_ptr(), &si.StartupInfo, &mut pi) == 0 { return Err(GetLastError()) }
         let process = Handle(pi.hProcess);
         CloseHandle(pi.hThread);
         drop(w);
-        let (end, bytes) = pump(r.0, process.0, cancel, limit, on);
+        let (console, from) = match &terminal { Some((t, out)) => (Some(t), out.0), None => (None, r.0) };
+        let (end, bytes) = pump(from, process.0, console, cancel, limit, on);
 
         if !grouped {
             if !matches!(end, End::Exited(_)) { stop_tree(process.0, pi.dwProcessId) }
+            if let Some(c) = console { c.close(from); }
             return Ok(Outcome { end, text: decode(&bytes), peak_bytes: 0 });
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();

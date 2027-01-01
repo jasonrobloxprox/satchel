@@ -1,7 +1,8 @@
 //! Everything the window decides but doesn't draw: the job queue, lookups, the saved list and the
 //! rules about what may be done when. The window reads `Engine::m` and calls the methods here.
-use crate::managers::{Failure, Managers};
+use crate::managers::{Failure, Managers, MISMATCH};
 use crate::proc::{self, Ev};
+use crate::progress::{Progress, Step};
 use crate::{parse, Mgr, Pkg, Verb};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::{size_of, zeroed};
@@ -26,7 +27,7 @@ pub enum State { Waiting, Running, Done, Failed, Cancelled }
 
 pub struct Op {
     pub id: u32, pub verb: Verb, pub pkg: Pkg, pub state: State, pub note: String, pub log: String,
-    pub pct: Option<u8>, pub started: Option<Instant>, pub quiet: bool, pub cancel: Arc<AtomicBool>,
+    pub progress: Progress, pub started: Option<Instant>, pub quiet: bool, pub cancel: Arc<AtomicBool>,
 }
 
 enum Look { Refresh(bool), Search(String), Details(Pkg) }
@@ -89,7 +90,7 @@ impl Model {
         let Some(p) = self.row_pkg(row) else { return String::new() };
         if self.tab == ACTIVITY {
             let o = &self.ops[self.view[row]];
-            return match col { 0 => p.name.clone(), 1 => verb(o.verb).into(), 2 => state_word(o), _ => p.mgr.label().into() };
+            return match col { 0 => p.name.clone(), 1 => verb(o.verb).into(), 2 => if o.state == State::Running { format!("{} {}%", doing(o.verb), o.progress.overall()) } else { state_word(o) }, _ => p.mgr.label().into() };
         }
         let busy = || self.active_op(&p.key()).map(|o| if o.state == State::Waiting { "Waiting".to_string() } else { doing(o.verb).to_string() });
         match col {
@@ -165,23 +166,23 @@ pub fn state_word(o: &Op) -> String {
     match o.state { State::Waiting => "Waiting", State::Running => doing(o.verb), State::Done => did(o.verb), State::Failed => "Failed", State::Cancelled => "Cancelled" }.into()
 }
 
+/// While something runs there is a second line, with the step it is on.
 pub fn strip_text(m: &Model, mg: &Managers) -> String {
     if let Some(o) = m.running() {
         let more = match m.waiting() { 0 => String::new(), n => format!("  ({n} more waiting)") };
         if o.cancel.load(Ordering::Relaxed) { return format!("Stopping {}", o.pkg.name) }
-        if o.quiet { return format!("{} has gone quiet. Its installer may have a window open behind this one.{more}", o.pkg.name) }
         let t = o.started.map_or(0, |t| t.elapsed().as_secs());
-        let how = match o.pct { Some(p) if p < 100 => format!("downloaded {p}%"), _ => format!("{}:{:02}", t / 60, t % 60) };
-        return format!("{} {}, {how}{more}", doing(o.verb), o.pkg.name);
+        let head = if o.quiet { format!("{} has gone quiet. Its installer may have a window open behind this one.", o.pkg.name) } else { format!("{} {}", doing(o.verb), o.pkg.name) };
+        return format!("{head}{more}\n{} ({}:{:02})", o.progress.words(), t / 60, t % 60);
     }
     if let Some(o) = m.ops.iter().rev().find(|o| o.state != State::Waiting) {
         let failed = m.ops.iter().filter(|o| o.state == State::Failed).count();
         if failed > 1 { return format!("{failed} jobs failed. Open Activity to see why.") }
         return match o.state {
-            State::Failed => format!("Couldn't {} {}. Open Activity to see why.", verb(o.verb).to_lowercase(), o.pkg.name),
-            State::Cancelled => format!("Cancelled {}. If its installer is still open, close it too.", o.pkg.name),
-            _ if !o.note.is_empty() => format!("{}: {}", o.pkg.name, o.note),
-            _ => format!("{} {}", did(o.verb), o.pkg.name),
+            State::Failed => format!("Couldn't {} {}. {}", verb(o.verb).to_lowercase(), o.pkg.name, o.note),
+            State::Cancelled => format!("{}: {}", o.pkg.name, o.note),
+            _ if !o.note.is_empty() => format!("{} {} successfully. {}", did(o.verb), o.pkg.name, o.note),
+            _ => format!("{} {} successfully", did(o.verb), o.pkg.name),
         };
     }
     let names: Vec<_> = mg.all().iter().map(|m| m.label()).collect();
@@ -290,7 +291,8 @@ impl Engine {
             m.checked.remove(&p.key());
             m.next_op += 1;
             let id = m.next_op;
-            m.ops.push(Op { id, verb: v, pkg: p, state: State::Waiting, note: String::new(), log: String::new(), pct: None, started: None, quiet: false, cancel: Default::default() });
+            let progress = Progress::new(p.mgr, v);
+            m.ops.push(Op { id, verb: v, pkg: p, state: State::Waiting, note: String::new(), log: String::new(), progress, started: None, quiet: false, cancel: Default::default() });
         }
         self.next_op();
         self.m.build_view();
@@ -302,6 +304,7 @@ impl Engine {
         let Some(o) = self.m.ops.iter_mut().find(|o| o.state == State::Waiting) else { return };
         o.state = State::Running;
         o.started = Some(Instant::now());
+        o.log = format!("== {}\r\n", o.progress.words());
         let (id, v, p, cancel) = (o.id, o.verb, o.pkg.clone(), o.cancel.clone());
         let (mg, post) = (self.managers.clone(), self.post());
         spawn(move || {
@@ -348,11 +351,10 @@ impl Engine {
             Msg::LookDone => { self.lane.running = None; self.next_look() }
             Msg::OpText(id, t) => if let Some(o) = m.ops.iter_mut().find(|o| o.id == id) {
                 if o.log.len() > LOG_CAP { let mut cut = LOG_CAP / 2; while !o.log.is_char_boundary(cut) { cut += 1 } o.log.replace_range(..cut, "(older lines left out)\r\n") }
-                o.log.push_str(&t);
-                // Ordinary text after a download means the installer has taken over.
-                if parse::percent(&t).is_none() { o.pct = None }
+                // Line by line, so each step is announced in the log where it begins.
+                for l in t.lines() { step(o, |p| p.text(l)); o.log.push_str(l); o.log.push_str("\r\n") }
             },
-            Msg::OpPct(id, n) => if let Some(o) = m.ops.iter_mut().find(|o| o.id == id) { o.pct = Some(n) },
+            Msg::OpPct(id, n) => if let Some(o) = m.ops.iter_mut().find(|o| o.id == id) { step(o, |p| p.percent(n)) },
             Msg::OpQuiet(id, q) => { if let Some(o) = m.ops.iter_mut().find(|o| o.id == id) { o.quiet = q } self.attention |= q }
             Msg::OpDone(id, r) => {
                 self.finish_op(id, r);
@@ -369,10 +371,19 @@ impl Engine {
         let (v, p) = (m.ops[i].verb, m.ops[i].pkg.clone());
         let o = &mut m.ops[i];
         match r {
-            Ok(note) => { o.state = State::Done; o.note = note }
-            Err(Failure::Cancelled) => { o.state = State::Cancelled; o.note = "Cancelled before it finished. If its installer is still open, close it too.".into() }
-            Err(Failure::Error(e)) => { o.state = State::Failed; o.note = e; save_failure(o) }
+            Ok(note) => { o.state = State::Done; o.note = note; o.progress.finish() }
+            Err(Failure::Cancelled) => { o.state = State::Cancelled; o.note = format!("Cancelled {}. If its installer is still open, close it too.", o.progress.at()) }
+            Err(Failure::Error(e, code)) => {
+                o.state = State::Failed;
+                if let Some(c) = code { o.progress.failed(c) }
+                // Scoop and Chocolatey have no exit code for this, but they do say it, always in English.
+                let said = ["Hash check failed", "hashes do not match"].iter().any(|w| o.log.contains(w));
+                let e = if o.progress.step == Step::Check && o.pkg.mgr != Mgr::Winget && said { MISMATCH.to_string() } else { e };
+                o.note = format!("Stopped {}. {e}", o.progress.at());
+            }
         }
+        o.log.push_str(&match o.state { State::Done => format!("== 100%: {} successfully. {}", did(v), o.note).trim_end().to_string() + "\r\n", _ => format!("== {}\r\n", o.note) });
+        if o.state == State::Failed { save_failure(o) }
         m.changed = true; // Even a failed installer can leave something behind, so look again.
         if m.ops[i].state == State::Done {
             let k = p.key();
@@ -523,6 +534,13 @@ impl Engine {
         self.m.stale = here;
         self.m.installed = list;
     }
+}
+
+/// Moves the progress on, and writes a line in the log when that starts another step.
+fn step(o: &mut Op, f: impl FnOnce(&mut Progress)) {
+    let before = o.progress.step;
+    f(&mut o.progress);
+    if o.progress.step != before { o.log.push_str(&format!("== {} ({}% overall)\r\n", o.progress.words(), o.progress.overall())) }
 }
 
 fn take_off(o: &mut Op) { o.state = State::Cancelled; o.note = "Taken off the list before it started.".into() }
